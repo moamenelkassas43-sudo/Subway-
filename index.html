@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>لعبة صبواي 3D - Three.js</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #000;
+            font-family: sans-serif;
+            user-select: none;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            color: white;
+            font-size: 24px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+            z-index: 10;
+        }
+        #game-over {
+            display: none;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            text-align: center;
+            background: rgba(0, 0, 0, 0.85);
+            padding: 30px;
+            border-radius: 15px;
+            border: 2px solid #ff4757;
+            z-index: 10;
+        }
+        #game-over button {
+            margin-top: 15px;
+            padding: 10px 25px;
+            font-size: 18px;
+            background: #ff4757;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+        }
+    </style>
+    <!-- استدعاء مكتبة Three.js للـ 3D -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="ui">النقاط: <span id="score">0</span></div>
+    
+    <div id="game-over">
+        <h1>Game Over! 💥</h1>
+        <p>انتهت اللعبة! حاول مرة تانية.</p>
+        <button onclick="resetGame()">إعادة اللعب</button>
+    </div>
+
+<script>
+// --- 1. إعداد مشهد 3D والكاميرا ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1e90ff); // لون السماء
+scene.fog = new THREE.Fog(0x1e90ff, 20, 90); // ضباب للأفق لإعطاء عمق
+
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true; // تفعيل الظلال
+document.body.appendChild(renderer.domElement);
+
+// --- 2. الإضاءة ---
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+scene.add(ambientLight);
+
+const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+dirLight.position.set(10, 20, 10);
+dirLight.castShadow = true;
+scene.add(dirLight);
+
+// --- 3. تصميم الطريق والمسارات (Lanes) ---
+const laneX = [-2.5, 0, 2.5]; // أماكن المسارات الـ 3 على المحور X
+let currentLane = 1; // البداية في المسار الأوسط
+
+// الأرضية
+const roadGeometry = new THREE.PlaneGeometry(10, 200);
+const roadMaterial = new THREE.MeshStandardMaterial({ color: 0x333333 });
+const road = new THREE.Mesh(roadGeometry, roadMaterial);
+road.rotation.x = -Math.PI / 2;
+road.position.z = -80;
+road.receiveShadow = true;
+scene.add(road);
+
+// خطوط المسارات
+for(let x of [-1.25, 1.25]) {
+    const lineGeo = new THREE.PlaneGeometry(0.1, 200);
+    const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const line = new THREE.Mesh(lineGeo, lineMat);
+    line.rotation.x = -Math.PI / 2;
+    line.position.set(x, 0.01, -80);
+    scene.add(line);
+}
+
+// --- 4. تصميم شخصية اللاعب (Player 3D) ---
+const playerGroup = new THREE.Group();
+
+// الجسم
+const bodyGeo = new THREE.BoxGeometry(0.8, 1.2, 0.5);
+const bodyMat = new THREE.MeshStandardMaterial({ color: 0xff4757 }); // أصفر/أحمر
+const body = new THREE.Mesh(bodyGeo, bodyMat);
+body.position.y = 0.9;
+body.castShadow = true;
+playerGroup.add(body);
+
+// الرأس
+const headGeo = new THREE.SphereGeometry(0.35, 16, 16);
+const headMat = new THREE.MeshStandardMaterial({ color: 0xffcc99 });
+const head = new THREE.Mesh(headGeo, headMat);
+head.position.y = 1.8;
+head.castShadow = true;
+playerGroup.add(head);
+
+scene.add(playerGroup);
+
+// ضبط موقع الكاميرا خلف اللاعب
+camera.position.set(0, 3, 5);
+camera.lookAt(0, 1, -5);
+
+// --- 5. متغيرات الفيزياء واللعبة ---
+let isJumping = false;
+let jumpVelocity = 0;
+const gravity = -0.015;
+let score = 0;
+let isGameOver = false;
+let gameSpeed = 0.4;
+let obstacles = [];
+
+// --- 6. توليد العقبات (Obstacles) ---
+function spawnObstacle() {
+    if(isGameOver) return;
+
+    const lane = Math.floor(Math.random() * 3);
+    const obstacleGeo = new THREE.BoxGeometry(1.5, 1.5, 1.5);
+    const obstacleMat = new THREE.MeshStandardMaterial({ color: 0x2ed573 });
+    const obstacle = new THREE.Mesh(obstacleGeo, obstacleMat);
+    
+    obstacle.position.set(laneX[lane], 0.75, -80);
+    obstacle.castShadow = true;
+    
+    scene.add(obstacle);
+    obstacles.push(obstacle);
+}
+
+// إنشاء عقبة كل ثانية ونصف
+setInterval(spawnObstacle, 1200);
+
+// --- 7. التحكم بالأزرار ---
+window.addEventListener('keydown', (e) => {
+    if(isGameOver) return;
+
+    if (e.key === 'ArrowLeft' && currentLane > 0) {
+        currentLane--;
+    } else if (e.key === 'ArrowRight' && currentLane < 2) {
+        currentLane++;
+    } else if ((e.key === 'ArrowUp' || e.key === ' ') && !isJumping) {
+        isJumping = true;
+        jumpVelocity = 0.28;
+    }
+});
+
+// --- 8. حلقة اللعبة والتحديث المستمر (Game Loop) ---
+function animate() {
+    if (isGameOver) return;
+
+    requestAnimationFrame(animate);
+
+    // تحريك اللاعب بين المسارات بنعومة (Interpolation)
+    playerGroup.position.x += (laneX[currentLane] - playerGroup.position.x) * 0.2;
+
+    // فيزياء القفز
+    if (isJumping) {
+        playerGroup.position.y += jumpVelocity;
+        jumpVelocity += gravity;
+
+        if (playerGroup.position.y <= 0) {
+            playerGroup.position.y = 0;
+            isJumping = false;
+        }
+    }
+
+    // أنيميشن مائل للشخصية أثناء الجري
+    playerGroup.rotation.z = (playerGroup.position.x - laneX[currentLane]) * -0.1;
+
+    // تحريك العقبات وفحص الاصطدام
+    for (let i = obstacles.length - 1; i >= 0; i--) {
+        let obs = obstacles[i];
+        obs.position.z += gameSpeed;
+
+        // فحص الاصطدام (Collision Detection)
+        const distZ = Math.abs(obs.position.z - playerGroup.position.z);
+        const distX = Math.abs(obs.position.x - playerGroup.position.x);
+
+        if (distZ < 0.8 && distX < 0.8 && playerGroup.position.y < 1.2) {
+            endGame();
+        }
+
+        // مسح العقبات بعد خروجها من الشاشة
+        if (obs.position.z > 10) {
+            scene.remove(obs);
+            obstacles.splice(i, 1);
+            score += 10;
+            document.getElementById('score').innerText = score;
+        }
+    }
+
+    renderer.render(scene, camera);
+}
+
+// --- 9. إنهاء وإعادة اللعبة ---
+function endGame() {
+    isGameOver = true;
+    document.getElementById('game-over').style.display = 'block';
+}
+
+function resetGame() {
+    // مسح العقبات
+    obstacles.forEach(obs => scene.remove(obs));
+    obstacles = [];
+    
+    // إعادة تعيين المتغيرات
+    score = 0;
+    currentLane = 1;
+    playerGroup.position.set(0, 0, 0);
+    document.getElementById('score').innerText = score;
+    document.getElementById('game-over').style.display = 'none';
+    
+    isGameOver = false;
+    animate();
+}
+
+// ضبط الحجم عند تغيير أبعاد الشاشة
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// بدء اللعبة
+animate();
+</script>
+</body>
+</html>
